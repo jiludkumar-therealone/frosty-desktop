@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 [assembly:System.Reflection.AssemblyTitle("Frosty Desktop")]
 [assembly:System.Reflection.AssemblyDescription("Frosty Desktop")]
-[assembly:System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly:System.Reflection.AssemblyVersion("3.0.0.0")]
 
 namespace FrostyDesktop
 {

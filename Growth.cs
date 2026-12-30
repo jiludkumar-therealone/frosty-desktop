@@ -1,12 +1,11 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Drawing;
 using System.Threading.Tasks;
 
 namespace FrostyDesktop
 {
     // Times are fractions of a freeze. The CPU solves propagation once, then
-    // the GPU advances the rim, prisms and film independently of frame rate.
+    // the GPU advances the rim, sheets and film independently of frame rate.
     internal sealed partial class Growth
     {
         const int Step=4;
@@ -14,7 +13,8 @@ namespace FrostyDesktop
         readonly int w,h,nx,ny;
         readonly float scale,density;
         readonly Random random;
-        readonly float[] cold,tip,relief,noise;
+        readonly float[] cold,arrivalTime,relief,noise;
+        readonly float[] grain=new float[256*256];
         float Rand() { return (float)random.NextDouble(); }
         static float Min(float a,float b) { return a<b?a:b; }
         static float Max(float a,float b) { return a>b?a:b; }
@@ -26,11 +26,13 @@ namespace FrostyDesktop
             scale=Max(.36f,Min(1.85f,(float)Math.Sqrt(w*(double)h/2073600)));
             density=percent*.01f;
             random=new Random(seed);
+            var textureRandom=new Random(seed^0x5173);
+            for (int i=0;i<grain.Length;i++) grain[i]=(float)textureRandom.NextDouble()-.5f;
             cold=new float[nx*ny];
             clutter=new int[cold.Length];
             noise=new float[cold.Length];
             relief=new float[w*h];
-            tip=new float[w*h];
+            arrivalTime=new float[w*h];
             for (int i=0;i<cold.Length;i++) { cold[i]=4; noise[i]=Rand()-.5f; }
         }
 
@@ -58,59 +60,21 @@ namespace FrostyDesktop
                 if (d2>=radius*radius) continue;
                 int i=b*w+a;
                 float d=(float)Math.Sqrt(d2)/radius;
-                float z=height*(1-d)*(.78f+.44f*Rand());
+                float z=height*(1-d);
                 float arrival=t+.24f*d*d+.028f*d;
                 relief[i]=Max(relief[i],z);
-                if (tip[i]==0 || arrival<tip[i]) tip[i]=arrival;
+                if (arrivalTime[i]==0 || arrival<arrivalTime[i]) arrivalTime[i]=arrival;
             }
         }
 
-        // Faceted hexagonal arms share the same lattice. Rasterize only the
-        // strip around each arm. Child clocks start where the parent reaches
-        // the fork. There are no free-floating seeds in the panel interiors.
-        void Arm(float x,float y,float angle,float length,float radius,float start,float duration,int depth,float power) {
-            if (start>=.94f || length<1.15f) return;
-            float dx=(float)Math.Cos(angle),dy=(float)Math.Sin(angle);
-            float endX=x+dx*length,endY=y+dy*length;
-            float pad=radius+1;
-            int top=Math.Max(0,(int)(Min(y,endY)-pad)),bottom=Math.Min(h-1,(int)(Max(y,endY)+pad));
-            int left=Math.Max(0,(int)(Min(x,endX)-pad)),right=Math.Min(w-1,(int)(Max(x,endX)+pad));
-            float strip=pad/Max(.001f,Math.Abs(dy));
-            float inv=1/length, bias=Rand()*.34f-.17f;
-            for (int py=top;py<=bottom;py++) {
-                int first=left,last=right;
-                if (Math.Abs(dy)>.05f && length>10) {
-                    float center=x+(py-y)*dx/dy;
-                    first=Math.Max(first,(int)(center-strip));
-                    last=Math.Min(last,(int)(center+strip));
-                }
-                float along=(first-x)*dx+(py-y)*dy;
-                float across=(py-y)*dx-(first-x)*dy;
-                int i=py*w+first;
-                for (int px=first;px<=last;px++,i++,along+=dx,across-=dy) {
-                    float u=along*inv;
-                    if (u<0 || u>=1) continue;
-                    float width=.76f+radius*(1-u*.54f)*Min(1,(1-u)*6);
-                    if (Math.Abs(across)>=width) continue;
-                    float v=across/width;
-                    float height=power*(1-.74f*Math.Abs(v-bias))*(1-.35f*u)*Min(1,(width-Math.Abs(across))*1.35f);
-                    float time=start+duration*u+.012f*Math.Abs(v);
-                    relief[i]=Max(relief[i],height);
-                    if (tip[i]==0 || time<tip[i]) tip[i]=time;
-                }
-            }
-            if (depth==0 || length<5) return;
-            float spacing=Max(2,scale*(depth==2?4.7f:3.1f))*inv;
-            float lean=Rand()*.85f-.425f;
-            for (float u=.08f+.16f*Rand();u<.94f;u+=spacing*(.64f+.65f*Rand())) {
-                float size=(.21f+.31f*Rand())*(1-.72f*u);
-                for (int sign=-1;sign<=1;sign+=2) {
-                    if (Rand()<.13f) continue;
-                    float fraction=size*(.67f+.55f*Rand())*(1+sign*lean);
-                    Arm(x+length*u*dx,y+length*u*dy,angle+sign*Pi/3,length*fraction,
-                        radius*.56f,start+duration*u,duration*fraction*1.24f,depth-1,power*.82f);
-                }
-            }
+        // Independent of the contour RNG. Interpolate a wrapping random grid
+        // in local sheet coordinates as well as in desktop coordinates.
+        float Grain(float x,float y) {
+            int a=(int)Math.Floor(x),b=(int)Math.Floor(y);
+            float u=x-a,v=y-b;
+            int l=a&255,r=(a+1)&255,t=(b&255)<<8,s=((b+1)&255)<<8;
+            return Interpolate(Interpolate(grain[t+l],grain[t+r],u),
+                               Interpolate(grain[s+l],grain[s+r],u),v);
         }
 
         // Prefer the clearer side of a contour and limit the length when
@@ -124,25 +88,49 @@ namespace FrostyDesktop
             return limit;
         }
 
-        void Cluster(Edge e,float t,bool focal) {
+        // A shallow fan of ice. The rims feed a moving front across a
+        // curved sheet. Longitudinal grooves advance at different speeds,
+        // with no spine, forks or fixed angular symmetry.
+        void Sheet(Edge e,float start,bool focal) {
             int x=e.p%w,y=e.p/w;
-            bool tiny=e.kind==Shape.Detail;
-            float size=Rand();
-            float factor=e.size==2?.43f:e.size==3?.64f:1;
-            float len=scale*(focal?33+size*43:tiny?2+size*4:4+size*size*size*42)*factor;
-            float a=e.normal+(Rand()-.5f)*.94f;
-            if (e.kind!=Shape.Perimeter && Rand()<.5f) a+=Pi;
-            float room=Clearance(x,y,a,len);
-            if (room<len && Clearance(x,y,a+Pi,len)>room) { a+=Pi; room=Clearance(x,y,a,len); }
-            len=Min(len,room+(focal?7:2)*scale);
-            float speed=(.0038f+.0027f*Rand())/scale;
-            int arms=focal?6:len>16*scale?3:1;
-            for (int j=0;j<arms;j++) {
-                float angle=a+((j+1)/2)*(j%2==0?1:-1)*Pi/3;
-                float l=len*(j==0?1:(.24f+Rand()*.58f));
-                if (j!=0) l=Min(l,Clearance(x,y,angle,l)+4*scale);
-                Arm(x,y,angle,l,.25f+l*.027f,t,l*speed,l>=17*scale?2:1,
-                    (tiny?.17f:.34f)+Rand()*.22f);
+            float size=e.size==2?.44f:e.size==3?.68f:1;
+            float r=Rand();
+            float len=scale*size*(focal?41+37*r:8+44*r*r);
+            float lean=Noise(x,y,97);
+            float angle=e.normal+1.92f*lean+(Rand()-.5f)*1.27f;
+            if (e.kind!=Shape.Perimeter && Rand()<.5f) angle+=Pi;
+            float room=Clearance(x,y,angle,len);
+            if (room<len && Clearance(x,y,angle+Pi,len)>room) {
+                angle+=Pi; room=Clearance(x,y,angle,len);
+            }
+            len=Min(len,room+4*scale);
+            float dx=(float)Math.Cos(angle),dy=(float)Math.Sin(angle);
+            float width=len*(.52f+.55f*Rand()),curl=(Rand()-.5f)*.83f;
+            float speed=(.0034f+.0022f*Rand())/scale;
+            float phase=Rand()*256, strength=(focal?.58f:.29f)+.21f*Rand();
+            int radius=(int)(1.35f*len+1);
+            for (int py=Math.Max(0,y-radius);py<=Math.Min(h-1,y+radius);py++)
+            for (int px=Math.Max(0,x-radius);px<=Math.Min(w-1,x+radius);px++) {
+                float along=(px-x)*dx+(py-y)*dy;
+                float u=along/len;
+                if (u<-.32f || u>1.35f) continue;
+                float across=(py-y)*dx-(px-x)*dy-curl*along*u;
+                float v=across/(.67f+.58f*u);
+                if (Math.Abs(v)>width*1.1f) continue;
+                float lateral=v/width;
+                float envelope=Max(u,-u*4)+1.23f*lateral*lateral;
+                if (envelope>=1.47f) continue;
+                float a=along/scale,b=v/scale;
+                float tuft=Grain(phase+a*.044f,b*.18f);
+                float fibers=Grain(phase+a*.073f,b*.65f+tuft*1.2f);
+                float rough=.54f*tuft+.40f*fibers;
+                float border=envelope-rough;
+                if (border>=1) continue;
+                float z=strength*Min(1,(1-border)*1.27f)*(.78f+rough);
+                float time=start+speed*(Math.Abs(along)*(1-rough)+.72f*Math.Abs(across));
+                int i=py*w+px;
+                relief[i]=Max(relief[i],z);
+                if (arrivalTime[i]==0 || time<arrivalTime[i]) arrivalTime[i]=time;
             }
         }
 
@@ -159,27 +147,28 @@ namespace FrostyDesktop
                 if (pass!=(corner?(bend?1:0):2)) continue;
                 float t=e.start/1024f;
                 float bank=Noise(x,y,17)+Noise(x,y,6)*.5f;
-                float width=detail?1.05f:sharp?10:bend?6.6f:frame?3.6f:e.kind==Shape.Outline?2.5f:5.6f;
+                float width=detail?1.05f:sharp?15:bend?10:frame?7:e.kind==Shape.Outline?3.3f:9;
                 if (e.size==2) width*=.53f;
                 if (e.size==3) width*=.76f;
-                float radius=Max(1.1f,scale*width*(.98f+.8f*bank+.23f*Rand()));
-                Rim(x,y,radius,t,detail?.13f:corner?.56f:frame?.33f:.44f);
+                float radius=Max(1.1f,scale*width*(.97f+1.18f*bank+.23f*Rand()));
+                Rim(x,y,radius,t,detail?.06f:corner?.79f:frame?.51f:.60f);
                 cold[k]=Min(cold[k],t+(detail?.46f:frame?.31f:corner?.17f:.24f));
                 if (corner && !occupied[k]) {
-                    Cluster(e,t,true);
+                    Sheet(e,t,true);
                     int r=Math.Max(2,(int)(8*scale));
                     for (int b=Math.Max(0,y/Step-r);b<=Math.Min(ny-1,y/Step+r);b++)
                     for (int a=Math.Max(0,x/Step-r);a<=Math.Min(nx-1,x/Step+r);a++) occupied[b*nx+a]=true;
                 }
-                float chance=detail?.018f:frame?.068f:e.kind==Shape.Outline?.035f:.178f;
-                // Group branches in drifts, leaving stretches of bare rim.
+                if (detail) continue;
+                float chance=frame?.073f:e.kind==Shape.Outline?.031f:.103f;
+                // Group sheets in drifts, leaving stretches of bare rim.
                 float drift=Max(.12f,1+1.8f*Noise(x,y,56)+bank);
                 if (Rand()<chance*density*drift/scale)
-                    Cluster(e,t+.025f+Rand()*(detail?.19f:.375f),false);
+                    Sheet(e,t+.018f+Rand()*.32f,false);
             }
         }
 
-        // Weighted chamfer transform from actual contours, never from tips.
+        // Weighted chamfer transform from actual contours, independent of the sheets.
         void Spread() {
             float cost=.0039f*Step/scale, diag=cost*1.414214f;
             for (int dir=1;dir>=-1;dir-=2)
@@ -210,11 +199,11 @@ namespace FrostyDesktop
 
         // Carry time into empty neighbors for bilinear filtering on resize.
         float Arrival(int i,int x,int y,float fallback) {
-            if (tip[i]>0) return tip[i];
-            if (x>0 && tip[i-1]>0) return tip[i-1];
-            if (x+1<w && tip[i+1]>0) return tip[i+1];
-            if (y>0 && tip[i-w]>0) return tip[i-w];
-            if (y+1<h && tip[i+w]>0) return tip[i+w];
+            if (arrivalTime[i]>0) return arrivalTime[i];
+            if (x>0 && arrivalTime[i-1]>0) return arrivalTime[i-1];
+            if (x+1<w && arrivalTime[i+1]>0) return arrivalTime[i+1];
+            if (y>0 && arrivalTime[i-w]>0) return arrivalTime[i-w];
+            if (y+1<h && arrivalTime[i+w]>0) return arrivalTime[i+w];
             return fallback;
         }
 
@@ -222,6 +211,17 @@ namespace FrostyDesktop
             Detect(image);
             Crystallize();
             Spread();
+            // Fade the bank where a wide sheet crosses tightly packed
+            // strokes, even if its center line passed the clearance test.
+            var space=new float[cold.Length];
+            for (int y=0;y<ny;y++)
+            for (int x=0;x<nx;x++) {
+                int count=0;
+                for (int b=Math.Max(0,y-1);b<=Math.Min(ny-1,y+1);b++)
+                for (int a=Math.Max(0,x-1);a<=Math.Min(nx-1,x+1);a++)
+                    count+=clutter[b*nx+a];
+                space[y*nx+x]=Min(1,Max(.17f,(38-count)/18f));
+            }
             byte[] map=new byte[w*h*4];
             int salt=random.Next();
             Parallel.For(0,h,y=>{
@@ -231,14 +231,25 @@ namespace FrostyDesktop
                     float grit=(state&65535)/65535f-.5f;
                     int i=y*w+x;
                     float broad=Noise(x,y,83),medium=Noise(x,y,24),fine=Noise(x,y,5);
-                    float texture=.5f+.42f*broad+.26f*medium+.28f*fine+.21f*grit;
+                    // Warp and cross two sets of striations. The same ridges
+                    // affect timing, translucency and the surface normal.
+                    float a=x/scale,b=y/scale;
+                    float warp=Grain(a*.029f,b*.029f+71);
+                    float u=a+.47f*b+warp*17+3*fine;
+                    float v=b-.47f*a+medium*14+2*fine;
+                    float flake=Grain(u*.054f,v*.38f);
+                    float cross=Grain((u+v)*.31f,(v-u)*.071f+13);
+                    float veins=Interpolate(flake,cross,.5f+warp);
+                    float texture=.5f+.42f*broad+.36f*medium+.25f*fine+.49f*veins+.22f*grit;
                     float arrival=Sample(cold,x,y,Step);
                     // Compress the long tail on very sparse desktops.
                     float far=Max(0,arrival-.54f);
                     float veil=Min(.54f,arrival)+.34f*far/(far+.34f);
-                    veil+=.114f*broad+.084f*medium+.052f*fine+.028f*grit;
-                    map[i*4]=Pack(relief[i]*(1+.42f*grit));
-                    map[i*4+1]=Pack(Min(.94f,Arrival(i,x,y,arrival)+.012f*grit));
+                    veil+=.114f*broad+.084f*medium+.048f*fine+.054f*veins+.024f*grit;
+                    float bank=relief[i]*Sample(space,x,y,Step);
+                    float irregular=.25f*medium+.21f*fine+.29f*veins+.21f*grit;
+                    map[i*4]=Pack(bank*(1+.52f*broad)+irregular*Min(1,bank*4));
+                    map[i*4+1]=Pack(Min(.93f,Arrival(i,x,y,arrival)-.145f*irregular));
                     map[i*4+2]=Pack(Min(.86f,Max(.1f,veil)));
                     map[i*4+3]=Pack(texture);
                 }

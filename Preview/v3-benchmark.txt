@@ -1,0 +1,4 @@
+Intel(R) UHD Graphics 770
+1920 x 1080, seed 28, density 100%
+Growth 219 ms
+180 fully frozen offscreen frames in 0.541 s = 333.0 fps (incl. final readback)

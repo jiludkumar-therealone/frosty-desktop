@@ -1,10 +1,15 @@
-﻿# Frosty Desktop v2
+# Frosty Desktop v3
 
-Frost starts in the corners of windows, curls around buttons and icons, and creeps along title bars and the taskbar. Short silver crystals grow out from those rims. A thin film moves into the open parts of each panel, gradually softening the image. The default freeze takes **68 seconds**. The layout stays visible under the ice, with optional glints after the growth stops.
+Frost starts at window corners and creeps along title bars, rounded buttons, icons and the taskbar. Fine grains of rime gather into uneven, feathery sheets along the edges. Thicker ice bends the image underneath and takes on a soft blue-white glow. Thin ice stays clearer as it spreads inward across each panel. The default freeze still takes **68 seconds**. Optional glints continue after growth stops.
 
-[Original synthetic desktop](Sample.png) · [5 s](Preview/v2-05s.png) · [20 s](Preview/v2-20s.png) · [45 s](Preview/v2-45s.png) · [Frozen](Preview/v2-frozen.png)
+| Synthetic desktop | 5 s | 20 s | 45 s | 68 s |
+| --- | --- | --- | --- | --- |
+| [File Explorer](Sample.png) | [Corners](Preview/v3-sample-05s.png) | [Edges](Preview/v3-sample-20s.png) | [Inward growth](Preview/v3-sample-45s.png) | [Frozen](Preview/v3-sample-frozen.png) |
+| [Rounded controls](Sample-ui.png) | [Corners](Preview/v3-ui-05s.png) | [Edges](Preview/v3-ui-20s.png) | [Inward growth](Preview/v3-ui-45s.png) | [Frozen](Preview/v3-ui-frozen.png) |
 
-[Watch the 6× time lapse](Preview/v2-growth.mp4) to see the ice travel around rounded controls on the [second synthetic desktop](Sample-ui.png). The video samples every quarter second from 0 to 68 seconds and plays at 24 fps with a one-second hold on the last frame.
+[Watch the 6× time lapse](Preview/v3-growth.mp4) of Sample-ui.png. The video samples every quarter second from 0 to 68 seconds and plays at 24 fps with a one-second hold on the last frame.
+
+The [800×484 close-up](Preview/v3-closeup.png) is a native-resolution crop of the 45-second UI frame starting at (968, 64). Look at the uneven boundary of the teal storage bar and the buildup above the search field.
 
 ## Try it with a synthetic image
 
@@ -40,9 +45,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-Render.ps1
 
 The build uses the .NET Framework compiler under **%WINDIR%\Microsoft.NET\Framework64\v4.0.30319** and embeds the HLSL and Sample.png. No package restore, network services, installer or administrator rights are required. Build and tests leave Windows screensaver settings unchanged.
 
-**Test-Render.ps1** uses Sample.png at 1920×1080 with seed 28, duration 68, density 100 and sparkle on. It refreshes the four v2 PNGs and [benchmark](Preview/benchmark.txt). It checks the original frame, reproducibility, option changes, corner timing, title bar, icon and taskbar rims, early text readability, inward film growth, final contrast and stable coverage after the duration.
+**Test-Render.ps1** renders both 1920×1080 samples offscreen with seed 28, duration 68, density 100 and sparkle on. It refreshes the eight v3 frames, close-up and benchmark reports. It checks the original frame, reproducibility, option changes, corner timing, title bar, icon and taskbar rims, rounded button edges, label readability, inward film growth, final contrast and stable coverage after the duration.
 
-Add **-Video** to the test command to also encode **Preview\v2-growth.mp4** from Sample-ui.png. This optional step uses FFmpeg with libx264 from PATH or the Gyan.FFmpeg WinGet package. It writes temporary PNGs under Preview and removes them after encoding. The output is 1280×720 H.264 in yuv420p. **Make-SampleUI.ps1** draws Sample-ui.png locally with System.Drawing if you want to regenerate the second sample.
+Add **-Video** to the test command to also encode **Preview\v3-growth.mp4** from Sample-ui.png. This optional step uses FFmpeg with libx264 from PATH or the Gyan.FFmpeg WinGet package. It writes temporary PNGs under Preview and removes them after encoding. The output is 1280×720 H.264 in yuv420p. **Make-SampleUI.ps1** draws Sample-ui.png locally with System.Drawing if you want to regenerate the second sample.
 
 ## Reproducible offscreen renders
 
@@ -57,12 +62,15 @@ Offscreen runs default to seed 28. Live runs vary the seed. Use **--seed 28** to
 
 **--benchmark** measures growth-map preparation separately from 180 fully frozen frames with a final synchronized readback. The frame rate excludes capture, startup, PNG encoding and display presentation. The live renderer requests vertical sync. Results depend on the adapter, driver, resolution and image complexity.
 
+The Intel UHD Graphics 770 measured **333.0 fps** on [Sample.png](Preview/v3-benchmark.txt) and **323.4 fps** on [Sample-ui.png](Preview/v3-ui-benchmark.txt) at 1920×1080 with sparkle enabled. The one-time growth calculations took 219 ms and 416 ms respectively.
+
 ## How the ice grows
 
 1. **Program.cs** takes the snapshot or loads the image, hosts the Windows modes, handles input and session changes and runs the animation clock. **Settings.cs** implements the dialog and preferences.
 2. **Contours.cs** computes Sobel gradients on the strongest color channel, thins them with non-maximum suppression and connects weak edges to strong ones by hysteresis. Long straight runs can qualify even at low contrast. A local Shi–Tomasi corner score and changes in direction separate sharp junctions and rounded shoulders from straight sides. Component size and the density of nearby edges reduce growth on lettering and busy textures.
-3. The detector propagates arrival times over eight-connected contour pixels. **Growth.cs** thickens those paths into rims and anchors six-fold clusters to corners. It tests clearance along the edge normal, favors the more open side and grows short faceted arms with 60° forks. Each fork waits for its parent to reach it. The screen perimeter supplies additional seeds. A separate distance transform carries the film from borders into flat areas.
-4. **Renderer.cs** uploads the desktop and a map of crystal relief, crystal arrival, film arrival and grain. Each frame is one Direct3D 11 triangle. **Ice.hlsl** derives surface normals, refracts the image and gradually increases blur and light scattering. Facet reflections and small animated highlights give the ice a silvery surface. WARP software rendering is available if hardware creation fails.
+3. The detector propagates arrival times over eight-connected contour pixels. **Growth.cs** thickens those paths into granular rims and seeds the screen perimeter. Curved sheets spread toward open space. Grooves within each sheet advance at different speeds. Nearby strokes limit ice over lettering. A separate distance transform carries the film inward from the same borders.
+4. **Growth.cs** combines warped, crossing striations with fine grain and broader variations in ice thickness. **Renderer.cs** uploads the desktop mip chain and one RGBA map containing relief, rim arrival, film arrival and texture. Each frame uses one Direct3D 11 triangle. WARP software rendering is available if hardware creation fails.
+5. **Ice.hlsl** takes height differences across the growing surface to compute normals. Refraction through ice with an index of 1.31 shifts the desktop sample farther under thicker ice. A wider mip sample blends light from nearby pixels with cool skylight to approximate subsurface scattering. Fresnel reflections, small specular highlights and optional animated sparkles catch on the rough surface.
 
 Detection works entirely from pixels, with no UI Automation dependency. High-contrast graphics in wallpaper can still catch frost, and very faint or interrupted borders may be missed. Small text becomes difficult to read late in the freeze. The image stays static even if the applications behind the saver change.
 

@@ -1,4 +1,4 @@
-﻿# All runs use local synthetic input, including the optional time lapse.
+# All runs use local synthetic input, including the optional time lapse.
 param([switch]$Video)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -40,25 +40,25 @@ function Measure-Change($Image, [int]$X, [int]$Y, [int]$Width, [int]$Height, [in
     $sum / (3*$n)
 }
 
-Invoke-FrostRender ('--screenshot-at 0 Preview\v2-start.png --screenshot-at 5 Preview\v2-05s.png ' +
-    '--screenshot-at 20 Preview\v2-20s.png --screenshot-at 45 Preview\v2-45s.png ' +
-    '--screenshot-at 68 Preview\v2-frozen.png --benchmark Preview\benchmark.txt')
-$mid=Get-FrameHash 'v2-20s'
-Invoke-FrostRender '--screenshot-at 20 Preview\v2-repeat.png'
-if ($mid -ne (Get-FrameHash 'v2-repeat')) { throw 'Non-deterministic render.' }
+Invoke-FrostRender ('--screenshot-at 0 Preview\v3-sample-start.png --screenshot-at 5 Preview\v3-sample-05s.png ' +
+    '--screenshot-at 20 Preview\v3-sample-20s.png --screenshot-at 45 Preview\v3-sample-45s.png ' +
+    '--screenshot-at 68 Preview\v3-sample-frozen.png --benchmark Preview\v3-benchmark.txt')
+$mid=Get-FrameHash 'v3-sample-20s'
+Invoke-FrostRender '--screenshot-at 20 Preview\v3-sample-repeat.png'
+if ($mid -ne (Get-FrameHash 'v3-sample-repeat')) { throw 'Non-deterministic render.' }
 foreach ($option in '--duration 90','--density 50','--no-sparkle','--seed 17') {
-    Invoke-FrostRender "--screenshot-at 20 Preview\v2-variant.png $option"
-    if ($mid -eq (Get-FrameHash 'v2-variant')) { throw "No effect from $option" }
+    Invoke-FrostRender "--screenshot-at 20 Preview\v3-sample-variant.png $option"
+    if ($mid -eq (Get-FrameHash 'v3-sample-variant')) { throw "No effect from $option" }
 }
-Invoke-FrostRender '--no-sparkle --screenshot-at 68 Preview\v2-repeat.png --screenshot-at 100 Preview\v2-variant.png'
-if ((Get-FrameHash 'v2-repeat') -ne (Get-FrameHash 'v2-variant')) { throw 'Growth exceeded duration.' }
+Invoke-FrostRender '--no-sparkle --screenshot-at 68 Preview\v3-sample-repeat.png --screenshot-at 100 Preview\v3-sample-variant.png'
+if ((Get-FrameHash 'v3-sample-repeat') -ne (Get-FrameHash 'v3-sample-variant')) { throw 'Growth exceeded duration.' }
 
 $source=[Drawing.Bitmap]::new((Join-Path $PSScriptRoot 'Sample.png'))
-$start=[Drawing.Bitmap]::new((Join-Path $folder 'v2-start.png'))
-$early=[Drawing.Bitmap]::new((Join-Path $folder 'v2-05s.png'))
-$rims=[Drawing.Bitmap]::new((Join-Path $folder 'v2-20s.png'))
-$film=[Drawing.Bitmap]::new((Join-Path $folder 'v2-45s.png'))
-$frozen=[Drawing.Bitmap]::new((Join-Path $folder 'v2-frozen.png'))
+$start=[Drawing.Bitmap]::new((Join-Path $folder 'v3-sample-start.png'))
+$early=[Drawing.Bitmap]::new((Join-Path $folder 'v3-sample-05s.png'))
+$rims=[Drawing.Bitmap]::new((Join-Path $folder 'v3-sample-20s.png'))
+$film=[Drawing.Bitmap]::new((Join-Path $folder 'v3-sample-45s.png'))
+$frozen=[Drawing.Bitmap]::new((Join-Path $folder 'v3-sample-frozen.png'))
 try {
     if ((Measure-Change $start 0 0 1920 1080 6) -gt 0.1) { throw 'Initial frame differs from input.' }
     $corner=Measure-Change $early 390 180 20 20
@@ -86,10 +86,39 @@ try {
     $film.Dispose()
     $frozen.Dispose()
 }
-foreach ($name in 'v2-start.png','v2-repeat.png','v2-variant.png') {
+foreach ($name in 'v3-sample-start.png','v3-sample-repeat.png','v3-sample-variant.png') {
     Remove-Item -LiteralPath (Join-Path $folder $name)
 }
-Get-Content -LiteralPath (Join-Path $folder 'benchmark.txt')
+Invoke-FrostRender ('--screenshot-at 5 Preview\v3-ui-05s.png --screenshot-at 20 Preview\v3-ui-20s.png ' +
+    '--screenshot-at 45 Preview\v3-ui-45s.png --screenshot-at 68 Preview\v3-ui-frozen.png ' +
+    '--benchmark Preview\v3-ui-benchmark.txt') 'Sample-ui.png'
+$source=[Drawing.Bitmap]::new((Join-Path $PSScriptRoot 'Sample-ui.png'))
+$early=[Drawing.Bitmap]::new((Join-Path $folder 'v3-ui-05s.png'))
+$rims=[Drawing.Bitmap]::new((Join-Path $folder 'v3-ui-20s.png'))
+$film=[Drawing.Bitmap]::new((Join-Path $folder 'v3-ui-45s.png'))
+try {
+    # The left curve and top of "Manage files" should frost before its label.
+    $curve=Measure-Change $rims 1143 753 11 34
+    $edge=Measure-Change $rims 1180 741 140 7
+    $label=Measure-Change $rims 1185 757 120 24
+    $shoulder=Measure-Change $early 393 332 25 25
+    $straight=Measure-Change $early 530 333 390 8
+    $text=Measure-Change $film 1145 554 197 73 2
+    Write-Host ('UI at 5s rounded corner {0:F1}, straight {1:F1}. At 20s button curve {2:F1}, top {3:F1}, label {4:F1}. At 45s storage text {5:F1}.' -f $shoulder,$straight,$curve,$edge,$label,$text)
+    if ($shoulder -lt $straight+3 -or $curve -lt $label+8 -or $edge -lt $label+8 -or $label -gt 10 -or $text -gt 14) {
+        throw 'Check rounded corners, button edges or panel readability.'
+    }
+    $crop=$film.Clone([Drawing.Rectangle]::new(968,64,800,484),$film.PixelFormat)
+    try { $crop.Save((Join-Path $folder 'v3-closeup.png'),[Drawing.Imaging.ImageFormat]::Png) }
+    finally { $crop.Dispose() }
+} finally {
+    $source.Dispose()
+    $early.Dispose()
+    $rims.Dispose()
+    $film.Dispose()
+}
+Get-Content -LiteralPath (Join-Path $folder 'v3-benchmark.txt')
+Get-Content -LiteralPath (Join-Path $folder 'v3-ui-benchmark.txt')
 Write-Host 'Render tests passed.'
 
 if ($Video) {
@@ -109,9 +138,9 @@ if ($Video) {
         }
         Write-Host 'Rendering 273 frames from Sample-ui.png...'
         Invoke-FrostRender ($shots -join ' ') 'Sample-ui.png' 300000
-        & $ffmpeg -hide_banner -loglevel error -y -framerate 24 -i "$frames\%03d.png" -vf 'scale=1280:-2:flags=lanczos,tpad=stop_mode=clone:stop_duration=1' -c:v libx264 -crf 16 -pix_fmt yuv420p -movflags +faststart "$folder\v2-growth.mp4"
+        & $ffmpeg -hide_banner -loglevel error -y -framerate 24 -i "$frames\%03d.png" -vf 'scale=1280:-2:flags=lanczos,tpad=stop_mode=clone:stop_duration=1' -c:v libx264 -crf 16 -pix_fmt yuv420p -movflags +faststart "$folder\v3-growth.mp4"
         if ($LASTEXITCODE) { throw 'Video encoding failed.' }
-        Write-Host 'Encoded Preview\v2-growth.mp4 at 6x speed.'
+        Write-Host 'Encoded Preview\v3-growth.mp4 at 6x speed.'
     } finally {
         foreach ($i in 0..272) {
             $path=Join-Path $frames ('{0:D3}.png' -f $i)
